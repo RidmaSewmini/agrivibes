@@ -8,11 +8,62 @@
 - Store: what outlives a conversation. Each farmer's field, under ("farmers", user_id).
 """
 
+import re
 from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Annotated, Any, NotRequired, TypedDict
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from langchain.agents import AgentState
-from langchain.agents.middleware import ModelRequest, dynamic_prompt
+from langchain.agents.middleware import AgentMiddleware, ModelRequest, dynamic_prompt
+from langchain_core.messages import AIMessage, HumanMessage
+
+try:
+    COLOMBO_TZ = ZoneInfo("Asia/Colombo")
+except ZoneInfoNotFoundError:
+    # Fallback keeps Windows environments without tzdata working reliably (Sri Lanka is fixed UTC+05:30).
+    COLOMBO_TZ = timezone(timedelta(hours=5, minutes=30))
+
+_DECISION_QUESTION_RE = re.compile(
+    r"\b(?:should i|can i|could i|is it (?:safe|ok|okay|good) to|would you recommend|"
+    r"do i need to|when should i|what should i do)\b",
+    re.IGNORECASE,
+)
+_CANCELLATION_RE = re.compile(
+    r"^\s*(?:cancel|never\s*mind|forget\s+it|drop\s+it|no\s+thanks|stop)\b",
+    re.IGNORECASE,
+)
+_CLARIFICATION_HINT_RE = re.compile(
+    r"\b(?:crop stage|crop age|how old|planting date|sowing date|replant|"
+    r"fertili[sz]er history|already (?:been )?applied|last applied|which field|"
+    r"what (?:are you|do you plan) (?:planning )?to spray|confirm|"
+    r"whole field|patches|yellowing|older or younger|standing water)\b",
+    re.IGNORECASE,
+)
+
+
+def today_colombo(fixed_date: str | None = None) -> date:
+    """Returns today's date in Asia/Colombo, or the configured fixed YYYY-MM-DD date for deterministic tests."""
+    if fixed_date:
+        return date.fromisoformat(fixed_date)
+    return datetime.now(UTC).astimezone(COLOMBO_TZ).date()
+
+
+def is_decision_question(text: str) -> bool:
+    """Returns True when a user message asks for an action recommendation."""
+    return bool(_DECISION_QUESTION_RE.search(text or ""))
+
+
+def is_cancellation(text: str) -> bool:
+    """Returns True when a user message explicitly cancels a pending decision."""
+    return bool(_CANCELLATION_RE.search(text or ""))
+
+
+def looks_like_clarification(text: str) -> bool:
+    """Returns True when an assistant message asks a clarifying question."""
+    if not text:
+        return False
+    return "?" in text and bool(_CLARIFICATION_HINT_RE.search(text))
 
 
 @dataclass
@@ -23,12 +74,30 @@ class FarmerContext:
 
 
 class Requirements(TypedDict):
-    """What the orchestrator gathered from the farmer before calling a specialist."""
+    """What the orchestrator gathered from the farmer before calling specialists or advisory."""
 
     field_id: str
     crop: str
     problem: str
     timeframe: str
+    # Case 05 (Ask First): optional decision-specific context retained across clarification turns.
+    crop_stage: NotRequired[str | None]
+    planting_date: NotRequired[str | None]
+    replanting_info: NotRequired[str | None]
+    fertilizer_history: NotRequired[str | None]
+    intended_treatment: NotRequired[str | None]
+    record_conflict: NotRequired[str | None]
+    pending_decision: NotRequired[str | None]
+
+
+# Fields that belong to a specific field/crop cycle and MUST be reset when the farmer switches fields.
+FIELD_SCOPED_FIELDS = (
+    "crop_stage",
+    "planting_date",
+    "replanting_info",
+    "fertilizer_history",
+    "record_conflict",
+)
 
 
 class Finding(TypedDict):
@@ -58,18 +127,103 @@ class AgriVibeState(AgentState):
     findings: Annotated[dict[str, Finding], merge_findings]
 
 
-@dynamic_prompt
-def remember_the_farm(request: ModelRequest[FarmerContext]) -> str:
-    """Adds the farmer's saved field, from the store, to the orchestrator's system prompt.
+def format_active_requirements(requirements: Requirements | None) -> str:
+    """Formats the current thread's saved requirements and pending decision for the orchestrator prompt."""
+    if not requirements:
+        return ""
+    lines = ["Active conversation requirements:"]
+    for label, key in (
+        ("Field", "field_id"),
+        ("Crop", "crop"),
+        ("Problem", "problem"),
+        ("Timeframe", "timeframe"),
+        ("Crop stage", "crop_stage"),
+        ("Planting date", "planting_date"),
+        ("Replanting info", "replanting_info"),
+        ("Fertiliser history", "fertilizer_history"),
+        ("Intended treatment", "intended_treatment"),
+        ("Record conflict", "record_conflict"),
+    ):
+        val = requirements.get(key)
+        if val:
+            lines.append(f"- {label}: {val}")
+    pending = requirements.get("pending_decision")
+    if pending:
+        lines.append(f"- PENDING DECISION: {pending}")
+        lines.append(
+            "IMPORTANT: A pending decision is waiting for clarification. When the farmer supplies "
+            "the missing details, call save_requirements to merge them, gather any needed weather, "
+            "satellite, and knowledge evidence for this turn, and call ask_advisory_agent to resume "
+            "the pending decision. Do NOT ask 'What would you like advice about?'."
+        )
+    return "\n".join(lines)
 
-    This runs before every model call, so a new conversation already knows the field the
-    farmer talked about last time.
-    """
-    prompt = request.system_prompt or ""
-    store = request.runtime.store
-    # Without a store (the orchestrator was built without one) there is nothing to remember.
-    saved = store.get(("farmers", request.runtime.context.user_id), "farm") if store else None
-    if saved is None:
+
+def make_dynamic_prompt(fixed_date: str | None = None):
+    """Builds the dynamic system-prompt middleware injecting saved farm memory, date, and pending state."""
+
+    @dynamic_prompt
+    def remember_the_farm(request: ModelRequest[FarmerContext]) -> str:
+        """Adds the current Asia/Colombo date, saved field memory, and active thread requirements."""
+        prompt = request.system_prompt or ""
+        current = today_colombo(fixed_date).isoformat()
+        prompt += (
+            f"\n\nCurrent date (Asia/Colombo): {current}. "
+            "Resolve relative dates such as 'today', 'tomorrow', or 'this week' against this date. "
+            "Never assume a date inside historical farm records is today."
+        )
+        store = request.runtime.store
+        saved = store.get(("farmers", request.runtime.context.user_id), "farm") if store else None
+        if saved is not None:
+            farm = saved.value
+            prompt += (
+                f"\nThis farmer's saved field is {farm['field_id']} ({farm['crop']}). "
+                "Use it when they do not name a field."
+            )
+        state = request.state if isinstance(request.state, dict) else {}
+        active = format_active_requirements(state.get("requirements"))
+        if active:
+            prompt += f"\n\n{active}"
         return prompt
-    farm = saved.value
-    return prompt + f"\n\nThis farmer's saved field is {farm['field_id']} ({farm['crop']}). Use it when they do not name a field."
+
+    return remember_the_farm
+
+
+class PendingDecisionMiddleware(AgentMiddleware[AgriVibeState, FarmerContext]):
+    """Persists or clears `pending_decision` when the orchestrator responds directly (not via advisory)."""
+
+    def after_agent(self, state: AgriVibeState, runtime) -> dict[str, Any] | None:
+        messages = state.get("messages") or []
+        human_msgs = [m for m in messages if isinstance(m, HumanMessage)]
+        if not human_msgs or not messages:
+            return None
+        last_user = human_msgs[-1].text
+        last_msg = messages[-1]
+        if not isinstance(last_msg, AIMessage):
+            return None
+        last_text = last_msg.text
+
+        req = dict(state.get("requirements") or {})
+
+        # Explicit cancellation clears pending state immediately.
+        if is_cancellation(last_user):
+            if req.get("pending_decision") or req.get("record_conflict"):
+                req.pop("pending_decision", None)
+                req.pop("record_conflict", None)
+                return {"requirements": req}
+            return None
+
+        # If the orchestrator directly asked a clarifying question, persist pending_decision so the next turn resumes.
+        if req and looks_like_clarification(last_text):
+            if not req.get("pending_decision"):
+                if is_decision_question(last_user):
+                    req["pending_decision"] = last_user.strip()
+                    return {"requirements": req}
+                if req.get("problem"):
+                    req["pending_decision"] = req["problem"]
+                    return {"requirements": req}
+        return None
+
+
+# Default dynamic prompt using live Asia/Colombo time.
+remember_the_farm = make_dynamic_prompt()

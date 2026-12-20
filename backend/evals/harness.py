@@ -42,11 +42,12 @@ class Item:
     must_not: list[str] = field(default_factory=list)
     must_not_call: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
+    extension: str | None = None
 
 
-def load_items(subset: str) -> list[Item]:
-    """The golden items: 'smoke' (CI), 'full' (everything), or one item id."""
-    items = [Item(**json.loads(line)) for line in GOLDEN.read_text().splitlines() if line.strip()]
+def load_items(subset: str, golden_path: Path = GOLDEN) -> list[Item]:
+    """The golden items: 'smoke' (CI), 'full' (everything), a tag, or one item id."""
+    items = [Item(**json.loads(line)) for line in golden_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     if subset == "full":
         return items
     return [i for i in items if subset in i.tags or i.id == subset]
@@ -70,11 +71,13 @@ async def build_service(settings: Settings, use_pinecone: bool) -> ChatService:
         fieldsat,
         build_weather_agent(model, fieldsat, guards),
         build_farm_context_agent(model, fieldsat, guards),
-        build_fieldoracle_agent(model, vector_store, k=settings.search_k),
+        build_fieldoracle_agent(model, vector_store, k=settings.search_k, middleware=guards),
         build_advisory_agent(model, advisory_guardrails(settings)),
         checkpointer=InMemorySaver(),
         store=InMemoryStore(),
         guardrails=orchestrator_guardrails(settings, moderate),
+        clarification_gate=settings.ask_first_gate,
+        fixed_date=settings.current_date,
     )
     return ChatService(orchestrator)
 

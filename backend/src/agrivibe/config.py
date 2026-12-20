@@ -60,3 +60,8 @@ class Settings(BaseSettings):
 
     # Lesson 3: the LLM-as-judge used by evals/ and post-deployment evaluation. Pin it; change it on purpose.
     judge_model: str = "openai:gpt-5.6-luna"
+
+    # Case 05 (Ask First): optional fixed YYYY-MM-DD date for deterministic temporal tests (Asia/Colombo).
+    current_date: str | None = None
+    # Case 05 (Ask First): enforce structured decision-specific clarification before calling advisory_agent.
+    ask_first_gate: bool = True

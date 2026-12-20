@@ -91,7 +91,7 @@ def get_answer_service() -> AnswerService:
         k=settings.search_k,
         checkpointer=InMemorySaver(),
         reranker=get_reranker(),
-        middleware=prompt_tracing(settings, "agrivibe-knowledge", KNOWLEDGE_PROMPT),
+        middleware=[*specialist_guardrails(settings), *prompt_tracing(settings, "agrivibe-knowledge", KNOWLEDGE_PROMPT)],
     )
     return AnswerService(rag_agent, get_tracer())
 
@@ -122,7 +122,7 @@ def build_chat_service(settings: Settings, fieldsat: FieldSat) -> ChatService:
     # It searches the same way /ask does: vector search, then the cross-encoder.
     knowledge_agent = build_fieldoracle_agent(
         model, get_vector_store(), k=settings.search_k, reranker=get_reranker(),
-        middleware=prompt_tracing(settings, "agrivibe-knowledge", KNOWLEDGE_PROMPT),
+        middleware=[*specialist_guardrails(settings), *prompt_tracing(settings, "agrivibe-knowledge", KNOWLEDGE_PROMPT)],
     )
     advisory_agent = build_advisory_agent(
         model, [*advisory_guardrails(settings), *prompt_tracing(settings, "agrivibe-advisory", ADVISORY_PROMPT)]
@@ -143,6 +143,8 @@ def build_chat_service(settings: Settings, fieldsat: FieldSat) -> ChatService:
             openai_moderation(settings.openai_api_key.get_secret_value(), settings.moderation_model)
             if settings.moderation else None,
         ), *prompt_tracing(settings, "agrivibe-orchestrator", fieldsat.prompt(ORCHESTRATOR_PROMPT))],
+        clarification_gate=settings.ask_first_gate,
+        fixed_date=settings.current_date,
     )
     tags = [f"guardrails:{'on' if settings.guardrails else 'off'}"]
     return ChatService(orchestrator, observability=get_observability(), tags=tags)

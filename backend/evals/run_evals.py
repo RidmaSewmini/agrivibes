@@ -151,7 +151,8 @@ def print_table(summary: dict) -> None:
 
 async def main(args) -> None:
     settings = get_settings()
-    items = load_items(args.set)
+    golden_path = Path(args.golden) if getattr(args, "golden", None) else Path(__file__).parent / "golden.jsonl"
+    items = load_items(args.set, golden_path)
     use_pinecone = pinecone_available(settings) and not args.no_pinecone
     if not use_pinecone:
         items = [i for i in items if "knowledge" not in i.tags]
@@ -189,4 +190,5 @@ if __name__ == "__main__":
     parser.add_argument("--no-langfuse", action="store_true", help="score locally only (CI)")
     parser.add_argument("--no-pinecone", action="store_true", help="skip knowledge items (CI, or Pinecone down)")
     parser.add_argument("--out", help="results file name in evals/results (default latest.json)")
+    parser.add_argument("--golden", help="path to golden JSONL file (default evals/golden.jsonl)")
     asyncio.run(main(parser.parse_args()))
