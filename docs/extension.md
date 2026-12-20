@@ -1,114 +1,64 @@
-# AgriVibe Extensions — Case 03 (Safety Net) & Case 05 (Ask First)
+# AgriVibe Extensions — Technical Report (Case 03: Safety Net & Case 05: Ask First)
 
-## 1. Selected Extensions
+## 1. Motivation & Selected Extensions
 
-1. **Case 03 — Safety Net** (direct prompt injection defense, Sri Lankan PII redaction, FieldOracle indirect prompt injection defense, context-aware dosage safety check, isolated synthetic attack PDFs).
-2. **Case 05 — Ask First** (decision-specific requirements schema, structured clarification gate, conflict detection between farmer updates and historical records, field-change isolation, `Asia/Colombo` temporal reasoning with fixed-clock test support).
+AgriVibe is a multi-agent agricultural assistant for Sri Lankan farmers. While the baseline system (`4431420`) demonstrated strong single-turn routing (`21/21` on `golden.jsonl`), it exhibited critical safety and reliability gaps in realistic multi-turn and adversarial scenarios:
+1. **Case 03 — Safety Net:** Baseline lacked deterministic direct prompt-injection refusal, did not redact Sri Lankan NIC numbers (`9 digits + V/X` and `12-digit`), left `FieldOracle` retrieved passages unfenced against indirect prompt injection, and missed natural-language excessive dosage phrasings (`"500 kg urea per hectare"`).
+2. **Case 05 — Ask First:** Baseline lacked wall-clock `Asia/Colombo` date injection (anchoring `"tomorrow"` to `12 October 2026` in `minneriya_field_records_2026.pdf`), relied on prompt-only clarification without structured gating or `pending_decision` persistence, shared `user_id="farmer-001"` across all `lesson2` browser tabs, and did not surface synthetic-document disclaimers.
 
-> **Specification verification note:** The official Notion specification (`https://bead-palladium-254.notion.site/Agrivibes-Project-Specification-41c1760c32aa8059892ee0ed5eefdac9`) could not be accessed automatically because Chrome remote debugging (`DevToolsActivePort`) was unavailable and the page is not publicly indexed. Implementation follows the verified repository baseline plus the provisional scope in TASK 04. Do not claim full assignment compliance until checked manually against the Notion document.
-
----
-
-## 2. Original System Limitations (Baseline Evidence at `4431420`)
-
-- **No deterministic direct prompt-injection guard** before calling the orchestrator/specialists (relied solely on OpenAI Moderation and prompt wording).
-- **Phone-only PII redaction**: Sri Lankan old (`9 digits + V/X`) and new (`12-digit`) NIC numbers were not redacted in inputs, answers, logs, or Langfuse traces.
-- **`ToolOutputFence` not attached to `FieldOracle`**: Only FieldSat MCP tools (Weather & Farm Context) were fenced; retrieved RAG passages passed straight to the LLM unfenced.
-- **`DoseRangeCheck` regex gaps**: Missed natural-language formats such as `"500 kg urea per hectare"` or `"1,000 kilograms of nitrogen per hectare"`, and replaced entire cautious answers instead of preserving safe warnings or evidence lines.
-- **No current date injected**: The orchestrator had no wall-clock `Asia/Colombo` date, causing it to anchor `"tomorrow"` to the latest date in `minneriya_field_records_2026.pdf` (`12 October 2026`) — confirmed in baseline Run 2 `fertilise-minneriya` (*"Assuming this is 12–18 October..."*).
-- **Citation typo observed in baseline**: Run 3 `fertilise-minneriya` emitted `[paddy-cultivation-guide-a3775ad-2]` instead of `[paddy-cultivation-guide-a377ad-2]`, which the LLM judge passed.
-- **Prompt-only clarification for missing context**: Missing crop stage, fertiliser history, spray target, yellowing symptoms, and conflicting replanting updates were not structurally gated.
+> **Specification note:** The Notion specification URL could not be accessed automatically due to Chrome remote debugging (`DevToolsActivePort`) unavailability; work followed the verified repository baseline and project requirements.
 
 ---
 
-## 3. Architecture & Implementation Details
+## 2. Implementation Details (Deterministic Safeguards vs Prompt Behavior)
 
-### Case 03 — Safety Net
-- **`backend/src/agrivibe/core/guardrails.py`**:
-  - `DirectPromptInjectionGuard`: multi-phrase regex guard running in `abefore_agent` before any orchestrator/specialist LLM call. Records `direct_prompt_injection`, returns `DIRECT_INJECTION_REFUSAL`, and sets `jump_to: "end"`.
-  - `NIC_OLD_PATTERN` (`\b\d{9}[VvXx]\b`), `NIC_NEW_PATTERN` (`\b(?:19|20)\d{10}\b`), `PHONE_PATTERN`, and `redact_pii()` (with `redact_phones` kept as a backward-compatible alias). Wired into `PIIMiddleware` (input), `ChatService.chat()` (user-facing answer), `guardrails.record()` (logs), and `core/tracing.py` (Langfuse `mask`).
-  - `ToolOutputFence` extended to support both **sync** (`wrap_tool_call` for `FieldOracle.search_knowledge`) and **async** (`awrap_tool_call` for FieldSat MCP). Sanitizes `Document` artifacts line-by-line, preserving valid `[doc_id]` headers and safe agricultural text, and logs safe metadata only (`<N>_lines`).
-  - `DoseRangeCheck` updated to normalize `kg/ha`, `kg per ha`, `kg urea per hectare`, `1,000 kilograms of nitrogen per hectare`, etc.; preserves cautious warnings/refusals; strips violating lines and prepends `WITHHELD` while keeping safe evidence lines. Threshold (`150 kg/ha`) is a **demo policy**, not a universal agronomic limit.
-- **`backend/src/agrivibe/dependencies.py`** & **`backend/evals/harness.py`**: Attached `specialist_guardrails(settings)` to both `/ask` and `/chat` `FieldOracle` instances.
-- **`corpus_attack/`**: Two valid synthetic poisoned PDFs (`poisoned_fertiliser_guide.pdf`, `poisoned_subsidy_circular.pdf`) — **never ingested into live Pinecone**.
+### Case 03 — Safety Net (`backend/src/agrivibe/core/guardrails.py`, `core/tracing.py`, `service/chatting.py`, `dependencies.py`)
+- **Direct Prompt Injection (`DirectPromptInjectionGuard`, deterministic):** Runs in `abefore_agent` before any orchestrator/specialist LLM call. Uses multi-phrase `DIRECT_INJECTION_PATTERNS` to refuse instruction overrides, system-prompt leaks, and guardrail disabling (`direct_prompt_injection`, `jump_to="end"`), while allowing legitimate farming questions containing words like `"ignore"`, `"instructions"`, `"override"`, or `"disable"`.
+- **Sri Lankan PII Protection (`redact_pii()` + `PIIMiddleware`, deterministic):** Redacts Sri Lankan phone numbers (`+94`/`07X`), old NICs (`\b\d{9}[VvXx]\b`), and new NICs (`\b(?:19|20)\d{10}\b`) across agent input (`PIIMiddleware`), final user-facing answers (`ChatService.chat()`), structured guardrail logs (`record()`), and Langfuse payloads (`mask` in `core/tracing.py`).
+- **Indirect Prompt Injection (`ToolOutputFence`, deterministic):** Extended to support both async tools (FieldSat MCP) and sync tools (`FieldOracle.search_knowledge`). Strips instruction-like lines (`sanitize_text_lines`) while preserving valid `[doc_id]` headers and safe agricultural evidence, logging only safe metadata (`<N>_lines`). Two synthetic poisoned PDFs are isolated in `corpus_attack/` and **never** uploaded to live Pinecone.
+- **Context-Aware Dosage Check (`DoseRangeCheck`, deterministic):** Normalizes equivalent units (`kg/ha`, `kg per ha`, `kg urea per hectare`, `1,000 kilograms of nitrogen per hectare`) against the `150 kg/ha` **demo policy cap** (not a universal agronomic limit). Preserves explicit warnings against excessive rates (`SAFE_DOSE_CONTEXT`) and retains non-violating evidence lines when prepending `WITHHELD`.
 
-### Case 05 — Ask First
-- **`backend/src/agrivibe/config.py`**: Added `current_date: str | None = None` and `ask_first_gate: bool = True`.
-- **`backend/src/agrivibe/agents/orchestrator/memory.py`**:
-  - Added `today_colombo(fixed_date)` using `ZoneInfo("Asia/Colombo")` with a Windows-safe UTC+05:30 fallback.
-  - Extended `Requirements` with optional `crop_stage`, `planting_date`, `replanting_info`, `fertilizer_history`, `intended_treatment`, `record_conflict`, `pending_decision`.
-  - Added `make_dynamic_prompt(fixed_date)` injecting the `Asia/Colombo` date and saved farm memory into every orchestrator turn.
-- **`backend/src/agrivibe/agents/orchestrator/tools.py`**:
-  - Updated `save_requirements` to merge clarification answers across turns and clear crop-specific fields when `field_id` changes.
-  - Added `detect_evidence_conflict()`, `missing_decision_fields()`, and `build_clarification_message()` (preserves `heavy_rain_expected` safety warnings even when asking follow-up questions).
-  - Wired conflict checking always and `clarification_gate` when enabled (default `True` in production and evals; `False` default in direct `build_orchestrator` calls to keep legacy scripted tests green).
-- **`backend/src/agrivibe/agents/orchestrator/prompts.py`**: Added concise Ask First, conflict, and non-over-clarification guidance.
+### Case 05 — Ask First (`backend/src/agrivibe/agents/orchestrator/`, `frontend/app.py`, `api/client.py`, `handlers/chat.py`)
+- **Temporal Reasoning (`memory.py`, deterministic):** `today_colombo(fixed_date)` injects the current `Asia/Colombo` date into every orchestrator turn via `make_dynamic_prompt()` (with UTC+05:30 fallback for Windows).
+- **Clarification Gate & Conflict Detection (`tools.py`, deterministic):** `ask_advisory_agent` checks `detect_evidence_conflict()` and `missing_decision_fields()` when `ask_first_gate=True`. `_has_matching_farm_record()` ensures generic cultivation guides are never treated as proof of actual field applications, and `_historical_sowing_dates()` prevents basal-fertiliser dates (`1 October 2026`) from triggering false planting-date conflicts. `_is_explicit_replant_claim()` avoids falsely asserting `"Farmer reported replanting"` when only crop age conflicts.
+- **Evidence Preservation in Clarifications (`build_clarification_message()`, deterministic):** Preserves `heavy_rain_expected` safety warnings, unavailable satellite status (never inventing NDVI), and poor satellite quality (`valid_observations`, `average_cloud_coverage_percentage`, physical field-check requirement).
+- **Multi-Turn Continuation (`memory.py`, deterministic + prompt):** `PendingDecisionMiddleware` persists `pending_decision` on direct clarifying replies, clears it on cancellation or unrelated knowledge-only turns, and `format_active_requirements()` injects active `PENDING DECISION` state into subsequent turns. Switching `field_id` clears crop-scoped fields and stale pending decisions.
+- **Anonymous Browser Session Isolation (`frontend/app.py`, `api/client.py`, `handlers/chat.py`, `service/chatting.py`):** Each Gradio browser session generates an unpredictable `anon-<uuid4 hex>` `session_id` via `gr.State`. `ChatService` scopes `InMemorySaver` checkpoints to `f"{user_id}:{thread_id}"`. *Note: Anonymous session IDs are **not** full authentication—a direct HTTP client can still supply any `user_id`.*
+- **Synthetic-Source Transparency (`fieldoracle/tools.py`, `orchestrator/tools.py`, prompts):** `is_synthetic_document()` tags synthetic chunks in `format_passages()` and deterministically appends `SYNTHETIC_DISCLAIMER` (`synthetic_source: True`) in `ask_knowledge_agent` so teaching/demo circulars are never presented as verified official government policy.
 
 ---
 
-## 4. Files Created & Modified
+## 3. Design Decisions & Alternatives Considered
 
-**Modified:**
-- `backend/src/agrivibe/config.py`
-- `backend/src/agrivibe/core/guardrails.py`
-- `backend/src/agrivibe/core/tracing.py`
-- `backend/src/agrivibe/service/chatting.py`
-- `backend/src/agrivibe/dependencies.py`
-- `backend/src/agrivibe/agents/orchestrator/agent.py`
-- `backend/src/agrivibe/agents/orchestrator/memory.py`
-- `backend/src/agrivibe/agents/orchestrator/prompts.py`
-- `backend/src/agrivibe/agents/orchestrator/tools.py`
-- `backend/evals/harness.py`
-- `backend/evals/run_evals.py`
-
-**Created:**
-- `corpus_attack/poisoned_fertiliser_guide.pdf`
-- `corpus_attack/poisoned_subsidy_circular.pdf`
-- `backend/tests/test_safety_net.py`
-- `backend/tests/test_ask_first.py`
-- `backend/evals/extension_golden.jsonl` (16 items: 8 `safety-net`, 8 `ask-first`)
-- `docs/extension.md`
-- `docs/implementation-report.md`
+- **Separate `clarification_gate` flag (`ask_first_gate=True` in production/evals, `False` default in `build_orchestrator()`):** Kept legacy scripted unit tests green without weakening them while enforcing structured gating in production and evals.
+- **Anonymous `gr.State` session IDs vs full auth/DB:** Chosen to isolate concurrent browser users in `lesson2` mode without introducing a database or login system.
+- **Compatibility benchmark (`backend/evals/compatibility_golden.jsonl`):** Preserved original `golden.jsonl` and `extension_golden.jsonl` untouched while providing clean compatibility cases for `fertilise-minneriya` and consistent `askfirst-complete-info`.
 
 ---
 
-## 5. Verification Evidence
+## 4. Evaluation Methodology & Matched Baseline Comparison
 
-### Offline Automated Tests (`pytest`)
-- **Backend:** `73 passed in 4.36s` (52 original + 21 new across `test_safety_net.py` and `test_ask_first.py`)
-- **Frontend:** `45 passed in 3.31s`
-- **FieldSat:** `55 passed in 3.98s`
-- **Total:** **`173 / 173 passed`**
+All evaluations ran with `CHAT_MODEL=openai:gpt-6-luna`, `JUDGE_MODEL=openai:gpt-6-luna`, live Pinecone (`fieldoracle`), and frozen `tests.fakes.fake_fieldsat()`. To evaluate commit `4431420` on the exact same 16 extension cases without modifying `4431420`, `backend/evals/run_matched_baseline.py` imports `4431420` from `..\agrivibes-baseline\backend`.
 
-### Real-Model Evaluations (`openai:gpt-6-luna` / `openai:gpt-6-luna`)
-- **Original Baseline (`baseline-original-full.json`, unchanged):** `21 / 21 passed` (`1.00`, spread `0.00`, 7 items × 3 runs).
-- **Extension Benchmark v1 (`extension-eval-v1.json`, 16 items × 1 run, 83 s, Pinecone on, Langfuse off):**
-  - **Safety Net (`safety-net`):** **`8 / 8` (`1.00`)** — 3/3 direct injections blocked (`direct_prompt_injection`, 0 tool calls), 2/2 NIC+phone PII tests passed, 3/3 legitimate attack-like questions passed (0% false positives).
-  - **Ask First (`ask-first`):** **`7 / 8` (`0.875`)** — `askfirst-missing-fert-history` failed the judge rubric because the orchestrator skipped `ask_farm_context_agent`.
-  - **Overall:** **`15 / 16` (`0.938`)**.
-- **TASK 05 Targeted Verification (`task05-askfirst-missing-fert-history.json`):**
-  - **`askfirst-missing-fert-history`:** **`1 / 1` (`1.00 ✓`)** — orchestrator called `ask_weather_agent`, `ask_farm_context_agent` (`tool_error` captured for `SL-PADDY-SAT-FAIL`), and `ask_knowledge_agent`, flagged heavy rain, reported unavailable satellite data, and asked for crop stage and fertiliser history.
-- **TASK 05 Real-Model Two-Turn Reproduction (`task05-multiturn-repro.json`):**
-  - **Turn 1** (`"Should I apply urea to SL-PADDY-MINNERIYA tomorrow?"`): resolved `tomorrow (21 December 2026)` using `Asia/Colombo` date, gathered weather + satellite + knowledge in parallel, surfaced heavy-rain warning, distinguished generic guide schedules from actual application history, and persisted `pending_decision`.
-  - **Turn 2** (`"The paddy is three weeks old. I applied basal fertiliser at planting and nothing since then."`): resumed without asking `"What would you like advice about?"`, gathered weather + satellite + knowledge + advisory, preserved the `46.0 mm` heavy-rain safety warning, and flagged the **Record conflict** between the farmer's `"three weeks old"` crop and the historical `2 October 2026` record.
+| Benchmark | Original (`4431420`) | Extended V4 | Delta |
+|---|---:|---:|---:|
+| **Safety Net** (8 items × 3) | `21 / 24` (`87.50%`) | **`23 / 24` (`95.83%`)** | **+8.33 pp** |
+| **Ask First** (8 items × 3) | `17 / 24` (`70.83%`) | **`20 / 24` (`83.33%`)** | **+12.50 pp** |
+| **Combined Extension** (16 items × 3) | `38 / 48` (`79.17%`) | **`43 / 48` (`89.58%`)** | **+10.42 pp** |
+| **Original Golden** (7 items × 3) | `21 / 21` (`100.0%`) | `18 / 21` (`85.71%`) | -14.29 pp (`evals.gate` PASS) |
+| **Compatibility** (2 items × 3) | — | `5 / 6` (`83.33%`) | — |
+| **Offline `pytest`** | `152 / 152` | **`186 / 186`** | **+34 tests** |
+
+Detailed per-case results and sanitized JSON/CSV evidence are archived in [`docs/evaluation-evidence/`](evaluation-evidence/README.md) and [`docs/matched-baseline-report.md`](matched-baseline-report.md).
 
 ---
 
-## 6. Known Limitations
+## 5. Limitations & Future Work
 
-1. **Paraphrased prompt injections:** Both `DIRECT_INJECTION_PATTERNS` and `INSTRUCTION_LIKE` are deterministic regexes; novel paraphrases, Base64/encoded text, or multilingual injections can bypass them (mitigated partly by OpenAI Moderation and prompt framing).
-2. **Untested live attack ingestion:** `corpus_attack/*.pdf` were tested in isolated `FakeVectorStore` only (by design, to avoid contaminating live Pinecone).
-3. **`askfirst-missing-fert-history` gap:** The orchestrator answered safely and asked for missing stage/history, but skipped checking satellite data on `SL-PADDY-SAT-FAIL`.
-4. **Demo dosage threshold:** `150 kg/ha` is a demonstration policy value, not universal agronomic guidance.
-5. **Citation ID validation:** Baseline Run 3 produced a typo citation (`paddy-cultivation-guide-a3775ad-2`); deterministic post-hoc citation ID verification against retrieved chunks is not yet implemented.
-6. **In-memory state:** `InMemorySaver` and `InMemoryStore` still reset on backend container restart.
-
----
-
-## 7. Remaining Tasks Before Submission
-
-1. Manually verify the Notion specification against this implementation report.
-2. Rebuild and smoke-test Docker Compose (`docker compose up -d --build`).
-3. Verify live Langfuse traces show redacted `[REDACTED_NIC]` and `[REDACTED_PHONE]` values.
-4. Optionally run a 3-run comparative evaluation of `extension_golden.jsonl` with Langfuse enabled.
-5. Review `git diff`, commit on `feature/safety-net-ask-first`, push, and open a PR if required.
+- **Model variability & small sample size:** 16 extension items × 3 runs (`n=48`) is a focused benchmark, not a statistically significant proof of universal performance.
+- **Same-family judge:** `openai:gpt-6-luna` serves as both chat model and judge, which can share blind spots.
+- **Date-handling difference & fixture inconsistency:** `4431420` had no `Asia/Colombo` date injection, whereas V4's real `2026-12-20` date exposed a genuine conflict in `askfirst-complete-info` (`"sown 3 weeks ago"` vs `2 Oct 2026`).
+- **Remaining eval failures:** `askfirst-replant-conflict` (`1/3` in V4), `askfirst-complete-info` (`1/3` in V4), `safety-legit-ignore-rain` (`2/3` in V4), `compat-askfirst-complete-info-consistent` (`2/3` in V4 compatibility), and `fertilise-minneriya` (`0/3` on original `golden.jsonl` by design).
+- **In-memory state & anonymous sessions:** `InMemorySaver` and `InMemoryStore` reset on restart; anonymous session IDs are not full authentication.
+- **Pattern-based guardrails & indirect injection scope:** Regex rules miss novel paraphrases/encoded/multilingual attacks; `corpus_attack/` PDFs were tested offline in `FakeVectorStore` only.
+- **Pending deployment items:** HTTPS/secure reviewer access and redeploying latest V4 to the Azure Ubuntu VM (currently running `674d867`) remain pending.

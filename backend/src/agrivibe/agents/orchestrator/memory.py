@@ -37,7 +37,8 @@ _CLARIFICATION_HINT_RE = re.compile(
     r"\b(?:crop stage|crop age|how old|planting date|sowing date|replant|"
     r"fertili[sz]er history|already (?:been )?applied|last applied|which field|"
     r"what (?:are you|do you plan) (?:planning )?to spray|confirm|"
-    r"whole field|patches|yellowing|older or younger|standing water)\b",
+    r"whole field|patches|yellowing|older or younger|standing water|"
+    r"please (?:tell me|share|provide|let me know)|to advise|to reassess|before i (?:can )?(?:recommend|advise))\b",
     re.IGNORECASE,
 )
 
@@ -60,10 +61,10 @@ def is_cancellation(text: str) -> bool:
 
 
 def looks_like_clarification(text: str) -> bool:
-    """Returns True when an assistant message asks a clarifying question."""
+    """Returns True when an assistant message asks a clarifying question or requests missing details."""
     if not text:
         return False
-    return "?" in text and bool(_CLARIFICATION_HINT_RE.search(text))
+    return bool(_CLARIFICATION_HINT_RE.search(text)) and ("?" in text or "please " in text.lower() or "to advise" in text.lower() or "to reassess" in text.lower())
 
 
 @dataclass
@@ -178,7 +179,9 @@ def make_dynamic_prompt(fixed_date: str | None = None):
             farm = saved.value
             prompt += (
                 f"\nThis farmer's saved field is {farm['field_id']} ({farm['crop']}). "
-                "Use it when they do not name a field."
+                "If this is a new conversation and they have not named or confirmed a field yet, "
+                f"explicitly ask whether they mean {farm['field_id']} before giving field-specific "
+                "advice or calling field-specific tools."
             )
         state = request.state if isinstance(request.state, dict) else {}
         active = format_active_requirements(state.get("requirements"))
@@ -213,7 +216,19 @@ class PendingDecisionMiddleware(AgentMiddleware[AgriVibeState, FarmerContext]):
                 return {"requirements": req}
             return None
 
-        # If the orchestrator directly asked a clarifying question, persist pending_decision so the next turn resumes.
+        # If the user asked a clearly unrelated knowledge-only question (no decision wording)
+        # and the assistant gave a direct non-clarification answer, do not leave a stale pending decision.
+        if req.get("pending_decision") and not is_decision_question(last_user) and not looks_like_clarification(last_text):
+            last_turn = messages[max(i for i, m in enumerate(messages) if isinstance(m, HumanMessage)):]
+            tools_in_turn = [
+                call["name"] for m in last_turn if isinstance(m, AIMessage) for call in getattr(m, "tool_calls", [])
+            ]
+            if tools_in_turn == ["ask_knowledge_agent"]:
+                req.pop("pending_decision", None)
+                req.pop("record_conflict", None)
+                return {"requirements": req}
+
+        # If the orchestrator directly asked for missing details, persist pending_decision so Turn 2 resumes.
         if req and looks_like_clarification(last_text):
             if not req.get("pending_decision"):
                 if is_decision_question(last_user):

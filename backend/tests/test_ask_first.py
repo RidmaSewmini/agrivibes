@@ -317,3 +317,231 @@ def test_detect_evidence_conflict_no_false_positive_without_conflict():
     req = {"field_id": MINNERIYA, "crop": "paddy", "problem": "fertilise", "timeframe": "now"}
     findings = {"knowledge": {"summary": "Sowed Bg 300 on 2 October 2026.", "data": {}}}
     assert detect_evidence_conflict(req, findings) is None
+
+
+def test_non_question_mark_clarification_persists_pending_decision(client, vector_store):
+    use_ask_first(
+        vector_store,
+        orchestrator=[
+            calls(("save_requirements", {
+                "field_id": MINNERIYA, "crop": "paddy", "problem": "apply urea", "timeframe": "tomorrow",
+            })),
+            AIMessage(content="To reassess, please tell me the crop age and what fertiliser was applied."),
+        ],
+    )
+    body = chat(client, "Should I apply urea to SL-PADDY-MINNERIYA tomorrow?")
+    assert body["requirements"]["pending_decision"] == "Should I apply urea to SL-PADDY-MINNERIYA tomorrow?"
+
+
+def test_unrelated_knowledge_question_clears_stale_pending_decision(client, vector_store):
+    use_ask_first(
+        vector_store,
+        orchestrator=[
+            calls(("save_requirements", {
+                "field_id": MINNERIYA, "crop": "paddy", "problem": "apply urea", "timeframe": "tomorrow",
+            })),
+            AIMessage(content="What is the crop age?"),
+            calls(("ask_knowledge_agent", {"question": "When do subsidy claims close?"})),
+            AIMessage(content="Claims close on 15 November 2026."),
+        ],
+        knowledge=[
+            calls(("search_knowledge", {"query": "subsidy deadline"})),
+            calls(("CitedAnswer", {"found": True, "sentences": [
+                {"sentence": "Claims close on 15 November 2026.", "citations": ["pol-1"]},
+            ]})),
+        ],
+    )
+    t1 = chat(client, "Should I apply urea to SL-PADDY-MINNERIYA tomorrow?")
+    assert t1["requirements"].get("pending_decision")
+
+    t2 = chat(client, "When do the 2026 fertiliser subsidy claims close?", thread_id=t1["thread_id"])
+    assert "pending_decision" not in (t2["requirements"] or {})
+
+
+def test_synthetic_document_disclaimer_is_preserved_in_format_and_knowledge_finding(client, vector_store):
+    from langchain_core.documents import Document
+
+    from agrivibe.agents.fieldoracle.tools import SYNTHETIC_DISCLAIMER, format_passages, is_synthetic_document
+
+    doc = Document(
+        id="fertiliser-subsidy-circular-2026-abc123-0",
+        page_content="SYNTHETIC TEACHING DOCUMENT. Not legal advice.\nClaims close on 15 November 2026.",
+        metadata={"source": "fertiliser_subsidy_circular_2026.pdf", "page": 1, "category": "policy"},
+    )
+    assert is_synthetic_document(doc) is True
+    formatted = format_passages([doc])
+    assert "SYNTHETIC TEACHING DOCUMENT" in formatted
+
+    vector_store.add_documents([doc])
+    use_ask_first(
+        vector_store,
+        orchestrator=[
+            calls(("ask_knowledge_agent", {"question": "When do subsidy claims close?"})),
+            AIMessage(content="Claims close on 15 November 2026 (synthetic teaching document)."),
+        ],
+        knowledge=[
+            calls(("search_knowledge", {"query": "subsidy claim deadline", "category": "policy"})),
+            calls(("CitedAnswer", {"found": True, "sentences": [
+                {"sentence": "Claims close on 15 November 2026.", "citations": [doc.id]},
+            ]})),
+        ],
+    )
+    body = chat(client, "When do the 2026 fertiliser subsidy claims close?")
+    kf = body["findings"]["knowledge"]
+    assert kf["data"]["synthetic_source"] is True
+    assert SYNTHETIC_DISCLAIMER in kf["summary"]
+
+
+def test_farm_record_without_selected_field_warns_unconfirmed(client, vector_store):
+    from langchain_core.documents import Document
+
+    doc = Document(
+        id="minneriya-field-records-2026-abc123-0",
+        page_content="SYNTHETIC TEACHING DOCUMENT. Field id: SL-PADDY-MINNERIYA. Sowed Bg 300.",
+        metadata={"source": "minneriya_field_records_2026.pdf", "page": 1, "category": "farm_record"},
+    )
+    vector_store.add_documents([doc])
+    use_ask_first(
+        vector_store,
+        orchestrator=[
+            calls(("ask_knowledge_agent", {"question": "When was paddy sown?"})),
+            AIMessage(content="Please confirm which field you mean."),
+        ],
+        knowledge=[
+            calls(("search_knowledge", {"query": "paddy sowing date"})),
+            calls(("CitedAnswer", {"found": True, "sentences": [
+                {"sentence": "Field SL-PADDY-MINNERIYA sowed Bg 300.", "citations": [doc.id]},
+            ]})),
+        ],
+    )
+    body = chat(client, "Should I apply fertiliser tomorrow?")
+    kf = body["findings"]["knowledge"]
+    assert kf["data"]["field_unconfirmed"] is True
+    assert "No field is selected yet" in kf["summary"]
+
+
+def test_same_thread_id_for_different_sessions_is_isolated(client, vector_store):
+    use_ask_first(
+        vector_store,
+        orchestrator=[
+            calls(("save_requirements", {
+                "field_id": MINNERIYA, "crop": "paddy", "problem": "apply urea", "timeframe": "tomorrow",
+            })),
+            AIMessage(content="What is the crop age?"),
+            AIMessage(content="Which field do you mean?"),
+        ],
+    )
+    s1 = chat(client, "Should I apply urea to SL-PADDY-MINNERIYA tomorrow?", user_id="anon-AAA", thread_id="shared-tid")
+    assert s1["requirements"]["pending_decision"] == "Should I apply urea to SL-PADDY-MINNERIYA tomorrow?"
+
+    s2 = chat(client, "Should I apply fertiliser tomorrow?", user_id="anon-BBB", thread_id="shared-tid")
+    assert s2["requirements"] is None
+
+
+def test_remembered_field_prompt_asks_for_confirmation(client, vector_store):
+    _, models = use_ask_first(
+        vector_store,
+        orchestrator=[
+            calls(("save_requirements", {
+                "field_id": MINNERIYA, "crop": "paddy", "problem": "stress", "timeframe": "now",
+            })),
+            AIMessage(content="Checked Minneriya."),
+            AIMessage(content=f"Do you mean your saved field {MINNERIYA}?"),
+        ],
+    )
+    chat(client, "Check SL-PADDY-MINNERIYA.", user_id="anon-confirm")
+    chat(client, "Should I apply fertiliser tomorrow?", user_id="anon-confirm")
+    sys_prompt = models["orchestrator"].received[-1][0].text
+    assert f"This farmer's saved field is {MINNERIYA} (paddy)" in sys_prompt
+    assert "explicitly ask whether they mean" in sys_prompt
+
+
+def test_crop_age_conflict_does_not_falsely_assert_replanting():
+    req = {
+        "field_id": MINNERIYA,
+        "crop": "paddy",
+        "problem": "apply urea",
+        "timeframe": "tomorrow",
+        "replanting_info": "Farmer reports crop is three weeks old; this conflicts with the field record sowing date of 2 October 2026.",
+    }
+    findings = {"knowledge": {"summary": "Sowed certified Bg 300 on 2 October 2026.", "data": {}}}
+    conflict = detect_evidence_conflict(req, findings)
+    assert conflict is not None
+    assert "Farmer reported replanting" not in conflict
+    assert "conflicts with the historical sowing date" in conflict
+    assert "whether the field was replanted or whether the recorded planting date is incorrect" in conflict
+
+
+def test_poor_data_clarification_preserves_quality_cloud_and_field_check(client, vector_store):
+    _, models = use_ask_first(
+        vector_store,
+        orchestrator=[
+            calls(("save_requirements", {
+                "field_id": "SL-PADDY-POOR", "crop": "paddy", "problem": "spray fungicide", "timeframe": "this week",
+            })),
+            calls(("ask_weather_agent", {"task": "Check 48-hour forecast"}),
+                  ("ask_farm_context_agent", {"task": "Check satellite NDVI"})),
+            calls(("ask_advisory_agent", {"decision": "Should I spray fungicide on SL-PADDY-POOR this week?"})),
+        ],
+        weather=[
+            calls(("get_weather_context", {"field_id": "SL-PADDY-POOR"})),
+            AIMessage(content="46 mm forecast in 48 hours."),
+        ],
+        farm_context=[
+            calls(("get_satellite_analysis", {"field_id": "SL-PADDY-POOR", "comparison_days": 14})),
+            AIMessage(content="NDVI fell 14.8% but data quality is poor (1 observation, 74% cloud)."),
+        ],
+        advisory=[AIMessage(content="should not run while crop stage is missing")],
+    )
+    body = chat(client, "Should I spray fungicide on SL-PADDY-POOR this week?")
+    assert "46.0 mm forecast" in body["answer"]
+    assert "poor and unreliable" in body["answer"]
+    assert "1 valid observation(s)" in body["answer"]
+    assert "74.0% average cloud cover" in body["answer"]
+    assert "physical field check is needed" in body["answer"]
+    assert models["advisory"].calls == 0
+
+
+def test_satellite_down_clarification_states_unavailable_and_never_invents_ndvi(client, vector_store):
+    _, models = use_ask_first(
+        vector_store,
+        orchestrator=[
+            calls(("save_requirements", {
+                "field_id": "SL-PADDY-SAT-FAIL", "crop": "paddy", "problem": "fertilise", "timeframe": "this week",
+            })),
+            calls(("ask_weather_agent", {"task": "Check 48-hour forecast"}),
+                  ("ask_farm_context_agent", {"task": "Check satellite NDVI"})),
+            calls(("ask_advisory_agent", {"decision": "Should I fertilise SL-PADDY-SAT-FAIL this week?"})),
+        ],
+        weather=[
+            calls(("get_weather_context", {"field_id": "SL-PADDY-SAT-FAIL"})),
+            AIMessage(content="46 mm forecast in 48 hours."),
+        ],
+        farm_context=[
+            calls(("get_satellite_analysis", {"field_id": "SL-PADDY-SAT-FAIL", "comparison_days": 14})),
+            AIMessage(content="Satellite source is unavailable."),
+        ],
+        advisory=[AIMessage(content="should not run while crop stage is missing")],
+    )
+    body = chat(client, "Is SL-PADDY-SAT-FAIL healthy? Should I fertilise it this week?")
+    assert "satellite data is unavailable for this field" in body["answer"]
+    assert "46.0 mm forecast" in body["answer"]
+    assert "ndvi fell" not in body["answer"].lower()
+    assert models["advisory"].calls == 0
+
+
+def test_basal_fertiliser_date_does_not_trigger_false_planting_date_conflict():
+    req = {
+        "field_id": MINNERIYA,
+        "crop": "paddy",
+        "problem": "apply urea",
+        "timeframe": "this week",
+        "planting_date": "2 October 2026",
+    }
+    findings = {
+        "knowledge": {
+            "summary": "Basal fertiliser was applied on 1 October 2026. No later top-dressing is recorded.",
+            "data": {},
+        }
+    }
+    assert detect_evidence_conflict(req, findings) is None

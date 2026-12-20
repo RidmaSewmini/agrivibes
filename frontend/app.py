@@ -13,6 +13,7 @@ backend first (see README.md), then, in this repo:
 """
 
 import logging
+from uuid import uuid4
 
 import gradio as gr
 
@@ -46,7 +47,14 @@ def write_url(method: str) -> str:
 # Back and Forward change the URL without telling Gradio, so reload: on_load reads the URL again.
 RELOAD_ON_BACK = "() => { window.addEventListener('popstate', () => location.reload()); }"
 
+def new_session_id() -> str:
+    """Generates an unpredictable anonymous session identity scoped to one browser session."""
+    return f"anon-{uuid4().hex}"
+
+
 with gr.Blocks(title="AgriVibe", fill_height=True) as demo:
+    # Unpredictable anonymous identity for this browser session (prevents cross-user memory leakage in lesson2).
+    session_id = gr.State(new_session_id)
     # The open conversation's id. The URL is its source of truth; this copy is a hidden Textbox,
     # not gr.State, because gr.State never reaches the browser, and the JS below needs to read it.
     thread_id = gr.Textbox(visible=False)
@@ -92,7 +100,7 @@ with gr.Blocks(title="AgriVibe", fill_height=True) as demo:
     conversation = [chat, thread_id, turns, top, threads]
     answer_event = {
         "fn": chat_handlers.answer,
-        "inputs": [question, thread_id, turns],
+        "inputs": [question, thread_id, turns, session_id],
         "outputs": conversation,
         "concurrency_limit": 10,  # Gradio's default is 1: a second tab would wait for the first one's answer
         "show_progress": "hidden",  # the pending thought in the chat already shows the progress

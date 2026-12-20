@@ -14,6 +14,7 @@ from langchain.messages import ToolMessage
 from langchain.tools import BaseTool, ToolRuntime, tool
 from langgraph.types import Command
 
+from agrivibe.agents.fieldoracle.tools import SYNTHETIC_DISCLAIMER, is_synthetic_document
 from agrivibe.agents.fieldsat import FieldContext
 from agrivibe.agents.orchestrator.memory import (
     FIELD_SCOPED_FIELDS,
@@ -102,6 +103,26 @@ def _has_matching_farm_record(requirements: Requirements, knowledge: Finding | N
     return has_stage, has_fert
 
 
+def _is_explicit_replant_claim(text: str) -> bool:
+    """True only when the farmer explicitly stated replanting happened (not a tentative age conflict)."""
+    lowered = text.lower()
+    if any(marker in lowered for marker in ("conflict", "whether", "ask ", "may ", "not confirmed", "unclear")):
+        return False
+    return bool(re.search(r"\b(?:replanted|re-sowed|resowed|i replanted|we replanted|was replanted)\b", text, re.IGNORECASE))
+
+
+_SOWING_SENTENCE_RE = re.compile(r"\b(?:sow\w*|plant\w*|seed\w*|replant\w*)\b", re.IGNORECASE)
+
+
+def _historical_sowing_dates(knowledge_summary: str) -> list[str]:
+    """Extracts dates from sentences/clauses in knowledge_summary that actually refer to sowing/planting."""
+    dates: list[str] = []
+    for clause in re.split(r"[.;\n]+", knowledge_summary):
+        if _SOWING_SENTENCE_RE.search(clause):
+            dates.extend(d.lower() for d in _DATE_IN_TEXT.findall(clause))
+    return list(dict.fromkeys(dates))
+
+
 def detect_evidence_conflict(requirements: Requirements | None, findings: dict[str, Finding]) -> str | None:
     """Detects conflicts between farmer-reported planting/replanting updates and historical farm records."""
     if not requirements:
@@ -109,20 +130,26 @@ def detect_evidence_conflict(requirements: Requirements | None, findings: dict[s
     replant = requirements.get("replanting_info") or ""
     farmer_date = requirements.get("planting_date") or ""
     knowledge_summary = (findings.get("knowledge") or {}).get("summary") or ""
-    historical_dates = [d.lower() for d in _DATE_IN_TEXT.findall(knowledge_summary)]
+    all_historical_dates = [d.lower() for d in _DATE_IN_TEXT.findall(knowledge_summary)]
+    sowing_dates = _historical_sowing_dates(knowledge_summary)
 
     if replant and (_REPLANT_KEYWORDS.search(replant) or replant.strip()):
-        if historical_dates or "record" in knowledge_summary.lower():
+        if all_historical_dates or "record" in knowledge_summary.lower():
+            if _is_explicit_replant_claim(replant):
+                return (
+                    f"Farmer reported replanting ({replant}), which may conflict with the historical farm record. "
+                    "Please confirm the current planting/replanting date before relying on the old record."
+                )
             return (
-                f"Farmer reported replanting ({replant}), which may conflict with the historical farm record. "
-                "Please confirm the current planting/replanting date before relying on the old record."
+                "The reported crop age conflicts with the historical sowing date. "
+                "Please confirm whether the field was replanted or whether the recorded planting date is incorrect."
             )
-    if farmer_date and historical_dates:
+    if farmer_date and sowing_dates:
         farmer_dates = [d.lower() for d in _DATE_IN_TEXT.findall(farmer_date)]
-        if farmer_dates and all(fd not in historical_dates for fd in farmer_dates):
+        if farmer_dates and not any(fd in sowing_dates for fd in farmer_dates):
             return (
-                f"Farmer reported planting date '{farmer_date}', which differs from the historical record date(s) "
-                f"({', '.join(dict.fromkeys(historical_dates))}). Please confirm which date reflects the current crop."
+                f"Farmer reported planting date '{farmer_date}', which differs from the historical sowing date(s) "
+                f"({', '.join(sowing_dates)}). Please confirm which date reflects the current crop."
             )
     return None
 
@@ -168,15 +195,40 @@ def build_clarification_message(
     conflict: str | None,
     findings: dict[str, Finding],
 ) -> str:
-    """Builds a concise clarification response while preserving immediate weather safety warnings."""
+    """Builds a concise clarification response while preserving weather and satellite evidence warnings."""
     parts: list[str] = []
-    weather_data = (findings.get("weather") or {}).get("data") or {}
-    if weather_data.get("heavy_rain_expected"):
-        rain_fc = weather_data.get("rainfall_forecast_next_48_hours_mm")
-        rain_note = f" ({rain_fc} mm forecast in the next 48 hours)" if rain_fc is not None else ""
-        parts.append(
-            f"Safety warning: hold off on applying fertiliser or spray until heavy rain passes{rain_note} (weather)."
-        )
+
+    if "weather" in findings:
+        weather_data = (findings.get("weather") or {}).get("data") or {}
+        if not weather_data:
+            parts.append("Weather status: weather data is unavailable for this field right now.")
+        elif weather_data.get("heavy_rain_expected"):
+            rain_fc = weather_data.get("rainfall_forecast_next_48_hours_mm")
+            rain_note = f" ({rain_fc} mm forecast in the next 48 hours)" if rain_fc is not None else ""
+            parts.append(
+                f"Safety warning: hold off on applying fertiliser or spray until heavy rain passes{rain_note} (weather)."
+            )
+
+    if "farm_context" in findings:
+        fc_data = (findings.get("farm_context") or {}).get("data") or {}
+        if not fc_data:
+            parts.append(
+                "Satellite status: satellite data is unavailable for this field, so greenness/NDVI trends "
+                "cannot be assessed. Please inspect the field in person before acting."
+            )
+        elif fc_data.get("data_quality") == "poor" or fc_data.get("periods_comparable") is False:
+            obs = fc_data.get("valid_observations")
+            cloud = fc_data.get("average_cloud_coverage_percentage")
+            details = []
+            if obs is not None:
+                details.append(f"{obs} valid observation(s)")
+            if cloud is not None:
+                details.append(f"{cloud}% average cloud cover")
+            detail_str = f" ({', '.join(details)})" if details else ""
+            parts.append(
+                f"Satellite quality warning: satellite data is poor and unreliable{detail_str}; "
+                "the NDVI trend is uncertain, so a physical field check is needed before acting (satellite)."
+            )
 
     if conflict:
         parts.append(f"Record conflict: {conflict}")
@@ -341,9 +393,40 @@ def make_specialist_tools(
             answer = result["structured_response"]  # a CitedAnswer
             text = " ".join(f"{s.sentence} [{', '.join(s.citations)}]" for s in answer.sentences)
             citations = list(dict.fromkeys(c for s in answer.sentences for c in s.citations))
+            # Task 3: deterministically detect synthetic teaching/demo docs among cited passages.
+            retrieved_docs = {
+                doc.id: doc
+                for msg in result.get("messages", [])
+                if isinstance(msg, ToolMessage) and isinstance(msg.artifact, list)
+                for doc in msg.artifact
+                if hasattr(doc, "id") and hasattr(doc, "page_content")
+            }
+            used_synthetic = any(
+                is_synthetic_document(retrieved_docs[cid]) for cid in citations if cid in retrieved_docs
+            )
+            if answer.found and text and used_synthetic and "synthetic" not in text.lower():
+                text = f"{text} ({SYNTHETIC_DISCLAIMER})"
+            used_farm_record_without_field = (
+                runtime.state.get("requirements") is None
+                and any(
+                    retrieved_docs[cid].metadata.get("category") == "farm_record"
+                    for cid in citations
+                    if cid in retrieved_docs
+                )
+            )
+            if used_farm_record_without_field and answer.found and text:
+                text = (
+                    f"{text} (Note: No field is selected yet; this farm record belongs to a "
+                    "specific registered field. Please confirm which field you mean.)"
+                )
+            data: dict = {"found": answer.found, "citations": citations}
+            if used_synthetic:
+                data["synthetic_source"] = True
+            if used_farm_record_without_field:
+                data["field_unconfirmed"] = True
             finding = Finding(
                 summary=text if answer.found and text else "The knowledge base does not cover this.",
-                data={"found": answer.found, "citations": citations},
+                data=data,
             )
         except Exception as error:
             logger.exception("%s failed", knowledge_agent.name)

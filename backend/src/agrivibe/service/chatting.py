@@ -23,6 +23,11 @@ def tools_called(messages: list[BaseMessage]) -> list[str]:
     return [call["name"] for message in messages if isinstance(message, AIMessage) for call in message.tool_calls]
 
 
+def checkpoint_thread_id(user_id: str, thread_id: str) -> str:
+    """Scopes a conversation checkpoint key to its session/user id to prevent cross-session collisions."""
+    return f"{user_id}:{thread_id}"
+
+
 class ChatService:
     """Runs the farmer's messages through the orchestrator."""
 
@@ -63,10 +68,14 @@ class ChatService:
         if self.observability is not None:
             trace_id, tracer = self.observability.new_trace()
         events = start_recording()  # guardrails and tool errors append here during the run
+        scoped_thread_id = checkpoint_thread_id(user_id, thread_id)
+        config = run_config("chat", scoped_thread_id, tracer, user_id, self.tags)
+        if "metadata" in config:
+            config["metadata"]["langfuse_session_id"] = thread_id
         result = await self.orchestrator.ainvoke(
             # The empty findings clear the last question's evidence (see merge_findings).
             {"messages": [{"role": "user", "content": message}], "findings": {}},
-            run_config("chat", thread_id, tracer, user_id, self.tags),
+            config,
             context=FarmerContext(user_id=user_id),
         )
         if self.observability is not None and trace_id is not None:

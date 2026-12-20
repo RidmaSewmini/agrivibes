@@ -12,7 +12,7 @@ from agrivibe.agents.weather import build_weather_agent
 from agrivibe.core.guardrails import advisory_guardrails, orchestrator_guardrails, specialist_guardrails
 from agrivibe.dependencies import get_chat_service
 from agrivibe.main import app
-from agrivibe.service.chatting import ChatService
+from agrivibe.service.chatting import ChatService, checkpoint_thread_id
 from tests.conftest import upload
 from tests.fakes import ScriptedChatModel, load_fake_fieldsat
 
@@ -107,12 +107,13 @@ def test_knowledge_question_returns_fieldoracle_citations(client, vector_store):
     body = chat(client, "When do subsidy claims close?")
 
     assert body["tools_called"] == ["ask_knowledge_agent"]
-    assert body["findings"] == {
-        "knowledge": {
-            "summary": f"Claims close on 15 November 2026. [{first}]",
-            "data": {"found": True, "citations": [first]},
-        }
+    assert body["findings"]["knowledge"]["data"] == {
+        "found": True,
+        "citations": [first],
+        "synthetic_source": True,
     }
+    assert body["findings"]["knowledge"]["summary"].startswith(f"Claims close on 15 November 2026. [{first}]")
+    assert "synthetic teaching/demo material" in body["findings"]["knowledge"]["summary"]
 
 
 def test_a_failing_specialist_does_not_end_the_chat(client, vector_store):
@@ -148,7 +149,7 @@ def test_follow_up_keeps_the_conversation(client, vector_store):
 
     assert first["tools_called"] == ["list_fields"]
     assert second["tools_called"] == []
-    messages = agent.get_state({"configurable": {"thread_id": first["thread_id"]}}).values["messages"]
+    messages = agent.get_state({"configurable": {"thread_id": checkpoint_thread_id("farmer-001", first["thread_id"])}}).values["messages"]
     assert [m.text for m in messages if m.type == "human"] == ["Is my field stressed?", "Minneriya"]
 
 

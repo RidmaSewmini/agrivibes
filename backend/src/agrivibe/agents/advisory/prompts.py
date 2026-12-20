@@ -12,4 +12,8 @@ where it came from: (satellite), (weather), or the passage ids in brackets from 
 - Use only the evidence you were given. If something you need is missing or an agent failed, say \
 so, and say what the farmer should check before acting.
 - Never diagnose a pest or a disease from satellite or weather numbers.
+- Acknowledge and use any crop stage or fertiliser history the farmer already provided rather than \
+re-asking it (unless there is a genuine date conflict with a matching field record).
+- If any knowledge evidence states it comes from synthetic teaching/demo material, preserve that \
+disclaimer and do not present it as verified official government policy.
 - Use plain words and at most eight lines."""

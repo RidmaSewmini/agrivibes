@@ -21,9 +21,9 @@ logger = logging.getLogger("agrivibe.ui")
 logger.setLevel(logging.INFO)
 
 
-def log_turn(**fields) -> None:
+def log_turn(session_id: str | None = None, **fields) -> None:
     """Writes one chat turn to the log as a single JSON line."""
-    logger.info(json.dumps({"event": "chat_turn", "farmer_id": settings.FARMER_ID, **fields}))
+    logger.info(json.dumps({"event": "chat_turn", "farmer_id": session_id or settings.FARMER_ID, **fields}))
 
 
 def ask(text: str, turns: list[Turn]):
@@ -39,19 +39,23 @@ def suggest(turns: list[Turn], event: gr.SelectData):
     return ask(event.value["text"], turns)
 
 
-def answer(question: str, thread_id: str | None, turns: list[Turn]):
+def answer(question: str, thread_id: str | None, turns: list[Turn], session_id: str | None = None):
     """Sends the question to POST /chat and fills the chat, the header and the sidebar."""
     thread_id = thread_id or None  # the hidden textbox holds "" for a new conversation
     try:
-        reply = client.agrivibe.chat(question, thread_id)
+        if session_id is not None:
+            reply = client.agrivibe.chat(question, thread_id, user_id=session_id)
+        else:
+            reply = client.agrivibe.chat(question, thread_id)
     except ConversationNotFound as error:
-        log_turn(thread_id=thread_id, status="not_found")
+        log_turn(session_id=session_id, thread_id=thread_id, status="not_found")
         return messages.chat_messages([], failed=(question, str(error))), None, [], header_for([]), thread_list(None)
     except BackendUnavailable as error:
-        log_turn(thread_id=thread_id, status="error", error=repr(error.__cause__))
+        log_turn(session_id=session_id, thread_id=thread_id, status="error", error=repr(error.__cause__))
         return messages.chat_messages(turns, failed=(question, str(error))), thread_id, turns, gr.skip(), gr.skip()
 
     log_turn(
+        session_id=session_id,
         thread_id=reply.thread_id,
         status="ok",
         seconds=reply.seconds,

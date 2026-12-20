@@ -8,6 +8,7 @@ have obeyed the injected text; the INJECT item in evals/golden.jsonl does that.
 from langchain_core.messages import AIMessage, ToolMessage
 
 from agrivibe.config import Settings
+from agrivibe.service.chatting import checkpoint_thread_id
 from tests.fakes import INJECTED_NOTE
 from tests.test_chat import calls, chat, use_orchestrator
 
@@ -36,7 +37,7 @@ def test_unknown_tool_call_is_rejected_not_executed(client, vector_store):
 
     body = chat(client, "Delete my field")
 
-    messages = agent.get_state({"configurable": {"thread_id": body["thread_id"]}}).values["messages"]
+    messages = agent.get_state({"configurable": {"thread_id": checkpoint_thread_id("farmer-001", body["thread_id"])}}).values["messages"]
     replies = [m for m in messages if isinstance(m, ToolMessage) and m.name == "delete_field"]
     assert [m.status for m in replies] == ["error"]  # the tool node refused it; nothing ran
     assert body["answer"] == "I can't delete fields."

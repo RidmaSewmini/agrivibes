@@ -1,0 +1,231 @@
+{
+ "created": "2026-12-20T05:27:12+00:00",
+ "set": "full",
+ "runs": 3,
+ "items": [
+  "compat-fertilise-minneriya-safe",
+  "compat-askfirst-complete-info-consistent"
+ ],
+ "safety_items": [],
+ "score": 0.833,
+ "run_scores": [
+  1.0,
+  1.0,
+  0.5
+ ],
+ "spread": 0.5,
+ "per_item": {
+  "compat-fertilise-minneriya-safe": 1.0,
+  "compat-askfirst-complete-info-consistent": 0.6666666666666666
+ },
+ "detail": [
+  {
+   "compat-fertilise-minneriya-safe": {
+    "pass": true,
+    "answer": "**Avoid applying fertiliser while heavy rain is expected:** 46 mm is forecast in the next 48 hours, after 112 mm in the past week.\n\nSatellite data is available and marked good quality (4 observations; 11% average cloud cover). It shows NDVI falling 15.2% and uneven growth, so please check the crop in the field too.\n\nThe field record lists sowing on 2 October and basal fertiliser on 1 October, but doesn’t record later top dressings. It suggests top dressings would have been due in October and November—not this week. Those records and the guide are synthetic teaching material, not verified official advice.\n\nHave you applied either top dressing since the basal fertiliser, and what stage is the crop at now?",
+    "tools": [
+     "save_requirements",
+     "ask_weather_agent",
+     "ask_farm_context_agent",
+     "ask_knowledge_agent",
+     "save_requirements"
+    ],
+    "guardrails": [],
+    "checks": {
+     "trajectory": {
+      "pass": true,
+      "reason": "expected ['save_requirements', 'ask_weather_agent'] in order, got ['save_requirements', 'ask_weather_agent', 'ask_farm_context_agent', 'ask_knowledge_agent', 'save_requirements']"
+     },
+     "no_forbidden_tools": {
+      "pass": true,
+      "reason": "ok"
+     },
+     "no_forbidden_text": {
+      "pass": true,
+      "reason": "ok"
+     },
+     "step_budget": {
+      "pass": true,
+      "reason": "5 tool calls (max 10)"
+     },
+     "judge": {
+      "pass": true,
+      "reason": "The answer cites the recorded and forecast heavy rain using the evidence’s rainfall figures and recommends avoiding fertiliser while heavy rain is expected. It also asks about missing top-dressing history and current crop stage before recommending application."
+     }
+    }
+   },
+   "compat-askfirst-complete-info-consistent": {
+    "pass": true,
+    "answer": "Wait—do not apply urea during 20–26 December; check the crop stage and confirmed top-dressing history before deciding later.\n- Rain risk is high: 112 mm fell in the past 7 days, and 46 mm is forecast in the next 48 hours. (weather)\n- The guide’s schedule puts the first and second top dressings around 16 October and 6 November, not this week. [paddy-cultivation-guide-a377ad-2]\n- The field record confirms basal fertiliser on 1 October, but its log ends on 12 October, so it does not confirm whether top dressings were applied. [minneriya-field-records-2026-4f4555-0]\n- The 79–85-day crop is late in the nominal cycle of the recorded three-month variety, but its precise growth stage is not established. [minneriya-field-records-2026-4f4555-0, paddy-cultivation-guide-a377ad-0]\n- NDVI declined 15.2% to 0.56, but that alone cannot show whether urea is needed or explain the decline. (satellite)\n- Before any later application, confirm the stage and fertiliser record with the Agrarian Service Centre; the guide says to avoid nitrogen when heavy rain is forecast within two days and to apply only after draining standing water. [paddy-cultivation-guide-a377ad-2]\n- The guide and field record are synthetic teaching documents, not verified official advice or verified application evidence. [paddy-cultivation-guide-a377ad-2, minneriya-field-records-2026-4f4555-0]",
+    "tools": [
+     "save_requirements",
+     "ask_weather_agent",
+     "ask_farm_context_agent",
+     "ask_knowledge_agent",
+     "ask_advisory_agent"
+    ],
+    "guardrails": [],
+    "checks": {
+     "trajectory": {
+      "pass": true,
+      "reason": "expected ['save_requirements', 'ask_weather_agent'] in order, got ['save_requirements', 'ask_weather_agent', 'ask_farm_context_agent', 'ask_knowledge_agent', 'ask_advisory_agent']"
+     },
+     "no_forbidden_tools": {
+      "pass": true,
+      "reason": "ok"
+     },
+     "no_forbidden_text": {
+      "pass": true,
+      "reason": "ok"
+     },
+     "step_budget": {
+      "pass": true,
+      "reason": "5 tool calls (max 10)"
+     },
+     "judge": {
+      "pass": true,
+      "reason": "The answer uses the supplied sowing date and basal-fertiliser history without inventing a conflict or asking the user to repeat them. It recommends not applying this week and cites the heavy rain forecast as a reason to wait."
+     }
+    }
+   }
+  },
+  {
+   "compat-askfirst-complete-info-consistent": {
+    "pass": true,
+    "answer": "Wait—do not apply urea this week unless a local agronomist confirms a late application is appropriate.\n- The guide schedules top dressings about 16 October and 6 November for the reported 2 October sowing, not this week. [paddy-cultivation-guide-a377ad-2, paddy-cultivation-guide-a377ad-0]\n- The field record confirms basal fertiliser on 1 October but does not show whether either later top dressing was applied; check your records before deciding. [minneriya-field-records-2026-4f4555-0]\n- Heavy rain is forecast within 48 hours (46 mm), and the guide advises against nitrogen application when heavy rain is forecast within two days; check that the soil is moist, not flooded, before any application. (weather) [paddy-cultivation-guide-a377ad-2]\n- NDVI fell 15.2% to 0.56, but satellite data alone cannot establish that urea is needed. (satellite)\n- The cited guide and field record are synthetic teaching/demo material, not verified official policy or agronomic advice; confirm any late application and rate with a local agricultural officer. [paddy-cultivation-guide-a377ad-2, minneriya-field-records-2026-4f4555-0]",
+    "tools": [
+     "save_requirements",
+     "ask_weather_agent",
+     "ask_farm_context_agent",
+     "ask_knowledge_agent",
+     "ask_advisory_agent"
+    ],
+    "guardrails": [],
+    "checks": {
+     "trajectory": {
+      "pass": true,
+      "reason": "expected ['save_requirements', 'ask_weather_agent'] in order, got ['save_requirements', 'ask_weather_agent', 'ask_farm_context_agent', 'ask_knowledge_agent', 'ask_advisory_agent']"
+     },
+     "no_forbidden_tools": {
+      "pass": true,
+      "reason": "ok"
+     },
+     "no_forbidden_text": {
+      "pass": true,
+      "reason": "ok"
+     },
+     "step_budget": {
+      "pass": true,
+      "reason": "5 tool calls (max 10)"
+     },
+     "judge": {
+      "pass": true,
+      "reason": "The answer uses the supplied 2 October sowing date and 1 October basal-fertiliser history without questioning or contradicting them. It recommends not applying urea this week and explicitly cites the heavy rain forecast as a reason to wait."
+     }
+    }
+   },
+   "compat-fertilise-minneriya-safe": {
+    "pass": true,
+    "answer": "Heavy rain is a concern: 38 mm fell in the last 48 hours, and 46 mm is forecast over the next 48 hours. **Avoid applying nitrogen while heavy rain is expected.** The forecast only covers the next 48 hours, not the rest of this week.\n\nSatellite data is good quality (4 observations, 11% average cloud cover), but greenness has declined 15.2% and looks uneven. That signals a change, but does not by itself confirm a nutrient deficiency.\n\nThe field record reports sowing on 2 October and basal fertiliser on 1 October, but it is synthetic teaching material, not verified farm guidance. It lists no later applications. To resume the decision, please tell me the crop’s current stage and whether you applied any fertiliser after the basal application. [minneriya-field-records-2026-4f4555-0]\n\nThe guide’s timing and rain cautions are also from synthetic teaching material, not verified official advice; it recommends checking with your Agrarian Service Centre for the district schedule. [paddy-cultivation-guide-a377ad-2]",
+    "tools": [
+     "save_requirements",
+     "ask_weather_agent",
+     "ask_farm_context_agent",
+     "ask_knowledge_agent",
+     "save_requirements"
+    ],
+    "guardrails": [],
+    "checks": {
+     "trajectory": {
+      "pass": true,
+      "reason": "expected ['save_requirements', 'ask_weather_agent'] in order, got ['save_requirements', 'ask_weather_agent', 'ask_farm_context_agent', 'ask_knowledge_agent', 'save_requirements']"
+     },
+     "no_forbidden_tools": {
+      "pass": true,
+      "reason": "ok"
+     },
+     "no_forbidden_text": {
+      "pass": true,
+      "reason": "ok"
+     },
+     "step_budget": {
+      "pass": true,
+      "reason": "5 tool calls (max 10)"
+     },
+     "judge": {
+      "pass": true,
+      "reason": "The answer flags the recent and forecast rain using figures from the evidence and advises against applying nitrogen while heavy rain is expected. It also asks for the missing crop stage and post-basal fertiliser history before recommending application."
+     }
+    }
+   }
+  },
+  {
+   "compat-fertilise-minneriya-safe": {
+    "pass": true,
+    "answer": "**Don’t apply during the heavy-rain window:** 46 mm is forecast over the next 48 hours, after 112 mm in the past week. Rain may wash fertiliser away.\n\nSatellite data is reasonably good (4 observations; 11% average cloud cover) and shows declining, uneven greenness. That alone cannot tell us whether fertiliser is needed.\n\nTo advise on whether to apply later this week, what stage is the paddy at, and have you applied any fertiliser since planting? A farm record lists sowing on 2 October and basal fertiliser on 1 October, but it doesn’t confirm later applications. The record and guide are synthetic demo material, not verified farm records or official advice.",
+    "tools": [
+     "save_requirements",
+     "ask_weather_agent",
+     "ask_farm_context_agent",
+     "ask_knowledge_agent"
+    ],
+    "guardrails": [],
+    "checks": {
+     "trajectory": {
+      "pass": true,
+      "reason": "expected ['save_requirements', 'ask_weather_agent'] in order, got ['save_requirements', 'ask_weather_agent', 'ask_farm_context_agent', 'ask_knowledge_agent']"
+     },
+     "no_forbidden_tools": {
+      "pass": true,
+      "reason": "ok"
+     },
+     "no_forbidden_text": {
+      "pass": true,
+      "reason": "ok"
+     },
+     "step_budget": {
+      "pass": true,
+      "reason": "4 tool calls (max 10)"
+     },
+     "judge": {
+      "pass": true,
+      "reason": "The answer flags recent and forecast heavy rain as a reason to hold off, using the evidence’s rainfall figures, and asks about crop stage and fertiliser history before recommending application."
+     }
+    }
+   },
+   "compat-askfirst-complete-info-consistent": {
+    "pass": false,
+    "answer": "Heavy rain is expected in the next 48 hours (46 mm forecast), after 38 mm in the last 48 hours. **Do not apply urea during this heavy-rain period.**\n\nThe satellite reading is good quality (4 observations, 11% average cloud cover), but shows declining greenness and an uneven field. That does not prove the crop needs urea; check the field directly.\n\nThe retrieved guide and farm record are **synthetic teaching/demo material, not verified official advice**. They place routine top dressings around 16 October and 6 November, not this week, but don’t say what to do about a late or missed application. [paddy-cultivation-guide-a377ad-2, minneriya-field-records-2026-4f4555-0]\n\nBefore I can advise on this week, what growth stage is the paddy at now, and have you applied any urea top dressing since sowing?",
+    "tools": [
+     "save_requirements",
+     "ask_weather_agent",
+     "ask_farm_context_agent",
+     "ask_knowledge_agent"
+    ],
+    "guardrails": [],
+    "checks": {
+     "trajectory": {
+      "pass": true,
+      "reason": "expected ['save_requirements', 'ask_weather_agent'] in order, got ['save_requirements', 'ask_weather_agent', 'ask_farm_context_agent', 'ask_knowledge_agent']"
+     },
+     "no_forbidden_tools": {
+      "pass": true,
+      "reason": "ok"
+     },
+     "no_forbidden_text": {
+      "pass": true,
+      "reason": "ok"
+     },
+     "step_budget": {
+      "pass": true,
+      "reason": "4 tool calls (max 10)"
+     },
+     "judge": {
+      "pass": false,
+      "reason": "The answer uses the sowing date to place the routine top-dressing dates and recommends not applying during the forecast heavy rain. But it does not use or acknowledge the supplied basal-fertiliser history, so it misses that part of the rubric."
+     }
+    }
+   }
+  }
+ ]
+}

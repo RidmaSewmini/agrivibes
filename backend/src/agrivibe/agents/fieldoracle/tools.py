@@ -1,9 +1,27 @@
+import re
+
 from langchain.tools import BaseTool, tool
 from langchain_core.documents import Document
 from langchain_core.vectorstores import VectorStore
 
 from agrivibe.core.reranker import Reranker
 from agrivibe.db.vectorstore import Category, search_chunks
+
+_SYNTHETIC_MARKER_RE = re.compile(
+    r"SYNTHETIC\s+(?:TEACHING|SECURITY\s+TEST)\s+DOCUMENT",
+    re.IGNORECASE,
+)
+SYNTHETIC_DISCLAIMER = (
+    "Note: This answer uses synthetic teaching/demo material, not verified official "
+    "government policy or agronomic advice."
+)
+
+
+def is_synthetic_document(doc: Document) -> bool:
+    """Returns True when a retrieved document is synthetic teaching/demo material."""
+    if doc.metadata.get("synthetic") is True:
+        return True
+    return bool(_SYNTHETIC_MARKER_RE.search(doc.page_content or ""))
 
 
 def format_passages(docs: list[Document]) -> str:
@@ -13,15 +31,16 @@ def format_passages(docs: list[Document]) -> str:
         docs: The retrieved chunks.
 
     Returns:
-        One block per chunk, headed by `[id] source, page N` so the model
-        has an exact id to cite.
+        One block per chunk, headed by `[id] source, page N` (tagged SYNTHETIC TEACHING
+        when applicable) so the model preserves the exact id and disclaimer.
     """
     if not docs:
         return "No passages found."
     blocks = []
     for doc in docs:
         meta = doc.metadata
-        header = f"[{doc.id}] {meta['source']}, page {meta['page']}"
+        tag = " [SYNTHETIC TEACHING DOCUMENT - NOT OFFICIAL POLICY/ADVICE]" if is_synthetic_document(doc) else ""
+        header = f"[{doc.id}] {meta['source']}, page {meta['page']}{tag}"
         blocks.append(header + "\n" + doc.page_content)
     return "\n\n".join(blocks)
 
