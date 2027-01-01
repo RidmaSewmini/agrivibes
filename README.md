@@ -7,6 +7,21 @@ An AI agricultural assistant for Sri Lankan farmers built with FastAPI, LangChai
 - **Deployed URL:** https://agrivibe-ridma.indiasouthcentral.cloudapp.azure.com/
 - **Deployed Version:** `70db3eb` on Microsoft Azure (Ubuntu 24.04 LTS VM) using Docker Compose, Caddy, and Let's Encrypt HTTPS.
 
+## Demo Video
+
+[▶ Watch the AgriVibe Project Demonstration](https://drive.google.com/file/d/1CcFL8z4f0j7BJxHiv_7tHff7cZqRS5qF/view?usp=sharing)
+
+This video demonstrates the deployed AgriVibe multi-agent AI
+system and the two implemented extensions:
+
+- **Case 03 – Safety Net:** Prompt injection protection and
+  personal information redaction.
+- **Case 05 – Ask First:** Missing information detection and
+  multi-turn clarification.
+- Failure handling and recovery.
+- Langfuse tracing and observability.
+- Evaluation results and performance comparison.
+
 ## 1. Agricultural Problem & Overview
 
 Smallholder paddy and tea farmers in Sri Lanka need timely, field-specific guidance (e.g., whether to apply urea or spray fungicide this week) that combines:
