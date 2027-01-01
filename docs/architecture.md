@@ -1,15 +1,17 @@
 # AgriVibe System Architecture (V4 — Safety Net & Ask First)
 
-This document describes the verified runtime architecture of AgriVibe on branch `feature/safety-net-ask-first`.
+This document describes the verified runtime architecture of AgriVibe (`70db3eb`), deployed on Microsoft Azure using Docker Compose and Caddy HTTPS.
 
 ## Architecture Diagram
 
 ```mermaid
 flowchart TB
-    Farmer["Farmer / Reviewer (Browser)"] -->|"HTTP :7860"| FE["Frontend: Gradio 6<br/>frontend/app.py<br/>anon session_id (gr.State)<br/>fresh thread_id on New Chat"]
+    Farmer["Farmer / Reviewer (Browser)"] -->|"HTTPS :443"| Caddy["Caddy Reverse Proxy<br/>Let's Encrypt TLS<br/>agrivibe-ridma.indiasouthcentral.cloudapp.azure.com"]
 
-    subgraph DockerOrAzure["Docker Compose / Azure Ubuntu VM Boundary"]
-        FE -->|"POST /chat, POST /feedback, GET /health<br/>(httpx, internal network)"| BE["Backend: FastAPI<br/>agrivibe.main:app :8000"]
+    subgraph AzureVM["Azure Ubuntu 24.04 LTS VM (Docker Compose)"]
+        Caddy -->|"HTTP 127.0.0.1:7860"| FE["Frontend: Gradio 6<br/>frontend/app.py<br/>anon session_id (gr.State)<br/>fresh thread_id on New Chat"]
+
+        FE -->|"POST /chat, POST /feedback, GET /health<br/>(httpx, internal Docker network)"| BE["Backend: FastAPI<br/>agrivibe.main:app :8000 (internal)"]
 
         subgraph Backend["AgriVibe Backend"]
             CS["ChatService<br/>scopes checkpoint: user_id:thread_id<br/>redacts PII in final answer"]
@@ -32,7 +34,7 @@ flowchart TB
             GATE -.->|"clarification / conflict + rain/sat warnings"| CS
         end
 
-        FS["FieldSat MCP Server (:8001/mcp)<br/>FastMCP: list_fields, get_satellite_analysis, get_weather_context"]
+        FS["FieldSat MCP Server (:8001/mcp, internal)<br/>FastMCP: list_fields, get_satellite_analysis, get_weather_context"]
         ORCH -->|"list_fields"| FS
         FC -->|"get_satellite_analysis"| FS
         WA -->|"get_weather_context"| FS
@@ -55,7 +57,8 @@ flowchart TB
 
 ## Component Notes
 
+- **Ingress & TLS (`Caddy`):** Terminates HTTPS on port `443` using Let's Encrypt and proxies traffic to the Gradio frontend on `127.0.0.1:7860`.
 - **Frontend (`frontend/app.py`, `api/client.py`, `handlers/chat.py`):** Generates an unpredictable anonymous `session_id` (`anon-<uuid4 hex>`) per browser session via `gr.State`, and clears `thread_id` when starting a new chat.
-- **Safety Net (`backend/src/agrivibe/core/guardrails.py`):** Deterministic `DirectPromptInjectionGuard`, Sri Lankan `PIIMiddleware` + `redact_pii()` (phones + old 9-digit V/X & new 12-digit NIC), sync+async `ToolOutputFence` on FieldSat and FieldOracle, call limits, and context-aware `DoseRangeCheck`.
+- **Safety Net (`backend/src/agrivibe/core/guardrails.py`):** Deterministic `DirectPromptInjectionGuard`, Sri Lankan `PIIMiddleware` + `redact_pii()` (phones + old 9-digit V/X & new 12-digit NIC), sync+async `ToolOutputFence` on FieldSat and FieldOracle, call limits, and context-aware `DoseRangeCheck` (150 kg/ha demo cap).
 - **Ask First (`backend/src/agrivibe/agents/orchestrator/`):** `make_dynamic_prompt` injects `Asia/Colombo` date and active `pending_decision`; `PendingDecisionMiddleware` persists/clears pending decisions; `ask_advisory_agent` enforces `missing_decision_fields()` and `detect_evidence_conflict()` while preserving rain and satellite warnings.
-- **Deployment Boundary:** Local Docker Compose (`compose.yaml`) publishes only `frontend` (`7860`); `backend` (`8000`) and `fieldsat` (`8001`) communicate over the internal Docker network. Azure Ubuntu VM currently runs commit `674d867` (V4 redeployment pending).
+- **Internal Network Boundary:** `backend` (`8000`) and `fieldsat` (`8001`) are exposed only on the internal Docker Compose network (`compose.yaml`).
